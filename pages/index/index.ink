@@ -54,7 +54,6 @@ export default {
     alertCount: 0,
     focusedIndex: 0,
     sensorNote: 'CHECKING IMU...',
-    isCompactTarget: false,
   },
 
   onLoad(query) {
@@ -98,12 +97,6 @@ export default {
 
   onUnload() {
     this.stopMonitoring();
-  },
-
-  onTargetChanged(target) {
-    this.setData({
-      isCompactTarget: target === '_current',
-    });
   },
 
   startMonitoring() {
@@ -173,11 +166,11 @@ export default {
       this.fallbackTimer = setTimeout(() => {
         this.fallbackTimer = null;
         if (!this.hasSensorReading) {
-          this.enterSimulatorMode('SIM MODE (USE UP/DOWN TO TILT)');
+          this.enterSimulatorMode('SIM MODE · SWIPE FWD/BACK OR TAP BTNS');
         }
       }, SENSOR_FALLBACK_TIMEOUT_MS);
     } catch (_err) {
-      this.enterSimulatorMode('SIM MODE (USE UP/DOWN TO TILT)');
+      this.enterSimulatorMode('SIM MODE · SWIPE FWD/BACK OR TAP BTNS');
     }
   },
 
@@ -323,7 +316,7 @@ export default {
 
   onKeyUp(event) {
     const code = event && event.code ? event.code : '';
-    if (code === 'ArrowDown') {
+    if (code === 'ArrowDown' || code === 'ArrowRight') {
       event.preventDefault();
       if (this.data.mode === 'SIM') {
         this.handleTiltDown();
@@ -334,7 +327,7 @@ export default {
       return;
     }
 
-    if (code === 'ArrowUp') {
+    if (code === 'ArrowUp' || code === 'ArrowLeft') {
       event.preventDefault();
       if (this.data.mode === 'SIM') {
         this.handleTiltUp();
@@ -388,7 +381,7 @@ export default {
       </view>
     </view>
 
-    <view class="metrics-row" hidden="{{ isCompactTarget }}">
+    <view class="metrics-row">
       <view class="metric-cell">
         <text class="metric-label">UPRIGHT</text>
         <text class="metric-value">{{ scorePercent }}%</text>
@@ -405,7 +398,7 @@ export default {
       </view>
     </view>
 
-    <view class="controls-row" hidden="{{ isCompactTarget }}">
+    <view class="controls-row">
       <button class="hud-btn {{ focusedIndex === 0 ? 'hud-btn-focus' : '' }}" bindtap="handleCalibrate">ZERO 0d</button>
       <button class="hud-btn {{ focusedIndex === 1 ? 'hud-btn-focus' : '' }}" bindtap="handleTiltDown">TILT -5</button>
       <button class="hud-btn {{ focusedIndex === 2 ? 'hud-btn-focus' : '' }}" bindtap="handleTiltUp">TILT +5</button>
@@ -654,14 +647,5 @@ export default {
   line-height: 14px;
   text-align: center;
   color: rgba(64, 255, 94, 0.48);
-}
-
-@media (target: _current) {
-  .metrics-row {
-    display: none;
-  }
-  .controls-row {
-    display: none;
-  }
 }
 </style>
