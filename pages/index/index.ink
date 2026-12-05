@@ -23,10 +23,26 @@ function formatObservedClock(isoText) {
   return isoText.slice(11, 16);
 }
 
+function shortenPlaceName(name) {
+  return String(name || '')
+    .replace('원흥역(3호선)', '원흥')
+    .replace('구글코리아', '구글');
+}
+
+function buildCompactTempLine(weather, fallbackLine) {
+  if (weather && weather.origin && weather.destination) {
+    const oTemp = weather.origin.tempC;
+    const oFeels = weather.origin.feelsLikeC;
+    const dTemp = weather.destination.tempC;
+    return `출발 ${oTemp}°(체감 ${oFeels}°) → 도착 ${dTemp}°`;
+  }
+  return shortenPlaceName(fallbackLine);
+}
+
 function getCurrentCoordsOnce() {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation || !navigator.geolocation.getCurrentPosition) {
-      resolve({ coords: null, note: 'GPS 미지원 · 기본역 사용' });
+      resolve({ coords: null, note: 'GPS 미지원 · 기본역' });
       return;
     }
 
@@ -38,7 +54,7 @@ function getCurrentCoordsOnce() {
     };
 
     const guardTimer = setTimeout(() => {
-      finish({ coords: null, note: 'GPS 시간초과 · 기본역 사용' });
+      finish({ coords: null, note: 'GPS 시간초과 · 기본역' });
     }, GPS_TIMEOUT_MS + 300);
 
     try {
@@ -50,18 +66,18 @@ function getCurrentCoordsOnce() {
           if (Number.isFinite(lat) && Number.isFinite(lng)) {
             finish({ coords: { lat, lng }, note: 'GPS 기준' });
           } else {
-            finish({ coords: null, note: 'GPS 좌표 없음 · 기본역 사용' });
+            finish({ coords: null, note: 'GPS 좌표 없음 · 기본역' });
           }
         },
         () => {
           clearTimeout(guardTimer);
-          finish({ coords: null, note: 'GPS 권한 거부 · 기본역 사용' });
+          finish({ coords: null, note: 'GPS 거부 · 기본역' });
         },
         { enableHighAccuracy: false, timeout: GPS_TIMEOUT_MS, maximumAge: 60000 },
       );
     } catch (_err) {
       clearTimeout(guardTimer);
-      finish({ coords: null, note: 'GPS 조회 실패 · 기본역 사용' });
+      finish({ coords: null, note: 'GPS 오류 · 기본역' });
     }
   });
 }
@@ -77,22 +93,28 @@ export default {
     errorMessage: '',
     gpsNote: '',
     updatedClock: '--:--',
-    focusIndex: 2,
+    lastAction: 'refresh',
     umbrellaLevel: 'NONE',
     umbrellaBadge: '[...] 브리핑 조회 중',
     umbrellaReason: 'Google Maps 경로와 실시간 날씨를 불러오고 있습니다.',
     routeHeadline: '--분 · --km',
     routeDetail: '경로 계산 중',
-    routeSourceTag: 'ROUTES',
+    routeSourceTag: 'GOOGLE ROUTES',
     tempLine: '기온 확인 중',
     clothingLine: '--',
     airLine: 'PM2.5 확인 중',
-    timeline: [
-      { label: '지금', rainProb: 0, barWidth: 6 },
-      { label: '+1h', rainProb: 0, barWidth: 6 },
-      { label: '+4h', rainProb: 0, barWidth: 6 },
-      { label: '+8h', rainProb: 0, barWidth: 6 },
-    ],
+    slot0Label: '지금',
+    slot0Prob: 0,
+    slot0Width: 6,
+    slot1Label: '+1h',
+    slot1Prob: 0,
+    slot1Width: 6,
+    slot2Label: '+4h',
+    slot2Prob: 0,
+    slot2Width: 6,
+    slot3Label: '+8h',
+    slot3Prob: 0,
+    slot3Width: 6,
   },
 
   onLoad() {
@@ -208,12 +230,10 @@ export default {
       const rawTimeline = payload.weather && Array.isArray(payload.weather.timeline)
         ? payload.weather.timeline
         : [];
-
-      const timeline = rawTimeline.slice(0, 4).map((slot) => ({
-        label: String(slot.label || '--'),
-        rainProb: Number(slot.rainProb || 0),
-        barWidth: formatSlotWidth(slot.rainProb),
-      }));
+      const s0 = rawTimeline[0] || { label: '지금', rainProb: 0 };
+      const s1 = rawTimeline[1] || { label: '+1h', rainProb: 0 };
+      const s2 = rawTimeline[2] || { label: '+4h', rainProb: 0 };
+      const s3 = rawTimeline[3] || { label: '+8h', rainProb: 0 };
 
       const umbrella = payload.umbrella || {};
       const route = payload.route || {};
@@ -231,10 +251,21 @@ export default {
         routeHeadline: String(route.headline || '--분 · --km'),
         routeDetail: String(route.detail || ''),
         routeSourceTag: route.source === 'google_routes_v2' ? 'GOOGLE ROUTES' : 'ROUTE FALLBACK',
-        tempLine: String(weather.tempLine || ''),
+        tempLine: buildCompactTempLine(weather, weather.tempLine),
         clothingLine: String(weather.clothing || ''),
         airLine: String(weather.airLine || ''),
-        timeline: timeline.length > 0 ? timeline : this.data.timeline,
+        slot0Label: String(s0.label || '지금'),
+        slot0Prob: Number(s0.rainProb || 0),
+        slot0Width: formatSlotWidth(s0.rainProb),
+        slot1Label: String(s1.label || '+1h'),
+        slot1Prob: Number(s1.rainProb || 0),
+        slot1Width: formatSlotWidth(s1.rainProb),
+        slot2Label: String(s2.label || '+4h'),
+        slot2Prob: Number(s2.rainProb || 0),
+        slot2Width: formatSlotWidth(s2.rainProb),
+        slot3Label: String(s3.label || '+8h'),
+        slot3Prob: Number(s3.rainProb || 0),
+        slot3Width: formatSlotWidth(s3.rainProb),
       });
     } catch (err) {
       if (seq !== this._requestSeq) return;
@@ -244,7 +275,7 @@ export default {
       this.setData({
         status: 'error',
         statusBadge: 'ERR',
-        errorMessage: `브리핑 조회 실패 (${detail}) · Enter로 재시도`,
+        errorMessage: `브리핑 조회 실패 (${detail}) · Click으로 재시도`,
         umbrellaLevel: 'FOLDABLE',
         umbrellaBadge: '[!] 연결 오류',
         umbrellaReason: `서버 응답을 받지 못했습니다 (${detail})`,
@@ -257,17 +288,17 @@ export default {
   },
 
   handlePrevPreset() {
-    this.setData({ focusIndex: 0 });
+    this.setData({ lastAction: 'prev' });
     this.selectPreset(this.data.presetIndex - 1, true);
   },
 
   handleNextPreset() {
-    this.setData({ focusIndex: 1 });
+    this.setData({ lastAction: 'next' });
     this.selectPreset(this.data.presetIndex + 1, true);
   },
 
   handleRefresh() {
-    this.setData({ focusIndex: 2 });
+    this.setData({ lastAction: 'refresh' });
     this.fetchBriefing();
   },
 
@@ -307,7 +338,7 @@ export default {
     <view class="verdict-panel {{ umbrellaLevel === 'REQUIRED' ? 'verdict-required' : (umbrellaLevel === 'FOLDABLE' ? 'verdict-foldable' : 'verdict-none') }}">
       <view class="verdict-top">
         <text class="verdict-badge">{{ umbrellaBadge }}</text>
-        <text class="gps-note" wx:if="{{ gpsNote }}">{{ gpsNote }}</text>
+        <text class="gps-note {{ gpsNote ? '' : 'hidden' }}">{{ gpsNote }}</text>
       </view>
       <text class="verdict-reason">{{ umbrellaReason }}</text>
     </view>
@@ -330,29 +361,58 @@ export default {
     <view class="timeline-panel">
       <text class="panel-label">RAIN TIMELINE (ORIGIN / DEST MAX)</text>
       <view class="timeline-grid">
-        <view class="slot-item" wx:for="{{ timeline }}" wx:key="label">
+        <view class="slot-item">
           <view class="slot-head">
-            <text class="slot-label">{{ item.label }}</text>
-            <text class="slot-prob">{{ item.rainProb }}%</text>
+            <text class="slot-label">{{ slot0Label }}</text>
+            <text class="slot-prob">{{ slot0Prob }}%</text>
           </view>
           <view class="bar-track">
-            <view class="bar-fill" style="width: {{ item.barWidth }}%;"></view>
+            <view class="bar-fill" style="width: {{ slot0Width }}%;"></view>
+          </view>
+        </view>
+
+        <view class="slot-item">
+          <view class="slot-head">
+            <text class="slot-label">{{ slot1Label }}</text>
+            <text class="slot-prob">{{ slot1Prob }}%</text>
+          </view>
+          <view class="bar-track">
+            <view class="bar-fill" style="width: {{ slot1Width }}%;"></view>
+          </view>
+        </view>
+
+        <view class="slot-item">
+          <view class="slot-head">
+            <text class="slot-label">{{ slot2Label }}</text>
+            <text class="slot-prob">{{ slot2Prob }}%</text>
+          </view>
+          <view class="bar-track">
+            <view class="bar-fill" style="width: {{ slot2Width }}%;"></view>
+          </view>
+        </view>
+
+        <view class="slot-item">
+          <view class="slot-head">
+            <text class="slot-label">{{ slot3Label }}</text>
+            <text class="slot-prob">{{ slot3Prob }}%</text>
+          </view>
+          <view class="bar-track">
+            <view class="bar-fill" style="width: {{ slot3Width }}%;"></view>
           </view>
         </view>
       </view>
     </view>
 
-    <view class="error-banner" wx:if="{{ status === 'error' }}">
+    <view class="error-banner {{ status === 'error' ? '' : 'hidden' }}">
       <text class="error-text">{{ errorMessage }}</text>
     </view>
 
     <view class="control-bar">
       <view class="button-row">
-        <button class="hud-btn {{ focusIndex === 0 ? 'hud-btn-focus' : '' }}" bindtap="handlePrevPreset">이전 경로</button>
-        <button class="hud-btn {{ focusIndex === 1 ? 'hud-btn-focus' : '' }}" bindtap="handleNextPreset">다음 경로</button>
-        <button class="hud-btn {{ focusIndex === 2 ? 'hud-btn-focus' : '' }}" bindtap="handleRefresh">새로고침</button>
+        <button class="hud-btn {{ lastAction === 'prev' ? 'hud-btn-focus' : '' }}" bindtap="handlePrevPreset">◀ 뒤로 스와이프: 이전</button>
+        <button class="hud-btn {{ lastAction === 'next' ? 'hud-btn-focus' : '' }}" bindtap="handleNextPreset">앞으로 스와이프: 다음 ▶</button>
+        <button class="hud-btn {{ lastAction === 'refresh' ? 'hud-btn-focus' : '' }}" bindtap="handleRefresh">● 클릭: 갱신</button>
       </view>
-      <text class="key-hint">▲▼ 경로 · ● 갱신</text>
     </view>
   </view>
 </page>
@@ -379,6 +439,10 @@ export default {
   color: var(--hud-ink);
   font-family: sans-serif;
   gap: 8px;
+}
+
+.hidden {
+  display: none;
 }
 
 .top-bar {
@@ -573,7 +637,7 @@ export default {
 .timeline-grid {
   display: flex;
   flex-direction: row;
-  gap: 8px;
+  gap: 10px;
 }
 
 .slot-item {
@@ -633,35 +697,31 @@ export default {
   justify-content: space-between;
   align-items: center;
   padding-top: 4px;
-  gap: 8px;
 }
 
 .button-row {
   display: flex;
   flex-direction: row;
+  width: 100%;
   gap: 6px;
 }
 
 .hud-btn {
-  padding: 4px 10px;
+  flex: 1;
+  padding: 4px 6px;
   border: 1px solid var(--hud-line-default);
   border-radius: 4px;
   background-color: #000000;
   color: var(--hud-ink-primary);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 10px;
+  line-height: 15px;
   text-align: center;
+  white-space: nowrap;
 }
 
 .hud-btn-focus {
   border: 2px solid var(--hud-ink);
   background-color: var(--hud-tint-active);
   color: var(--hud-ink);
-}
-
-.key-hint {
-  font-size: 10px;
-  color: var(--hud-ink-secondary);
-  white-space: nowrap;
 }
 </style>
