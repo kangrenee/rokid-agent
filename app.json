@@ -2,7 +2,11 @@
   "pages": [
     "pages/index/index"
   ],
+  "permissions": [
+    "INTERNET",
+    "GEOLOCATION"
+  ],
   "window": {
-    "navigationBarTitleText": "rokid-agent"
+    "navigationBarTitleText": "3초 외출 브리핑"
   }
 }

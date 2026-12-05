@@ -1,1 +1,5 @@
 .agents/
+.git
+.gitignore
+backend/
+*.test.mjs

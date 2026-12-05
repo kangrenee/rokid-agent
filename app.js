@@ -1,14 +1,14 @@
 export default {
-  onLaunch: function () {
-    console.log('App Launch', this)
+  onLaunch() {
+    console.log('Commute Weather HUD Launch');
   },
-  onShow: function () {
-    console.log('App Show')
+  onShow() {
+    console.log('Commute Weather HUD Show');
   },
-  onHide: function () {
-    console.log('App Hide')
+  onHide() {
+    console.log('Commute Weather HUD Hide');
   },
   globalData: {
-    hasLogin: false
-  }
-}
+    lastPresetIndex: 0,
+  },
+};
