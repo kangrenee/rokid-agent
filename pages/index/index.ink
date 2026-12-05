@@ -529,27 +529,17 @@ export default {
     }
   },
 
-  handlePrevPreset() {
-    this.setData({ lastAction: 'prev' });
-    this.selectPreset(this.data.presetIndex - 1, true);
-  },
-
-  handleNextPreset() {
-    this.setData({ lastAction: 'next' });
-    this.selectPreset(this.data.presetIndex + 1, true);
+  handleDefaultPreset() {
+    this.setData({ lastAction: 'preset' });
+    this.selectPreset(0, true);
   },
 
   onKeyUp(event) {
     const code = event && event.code ? event.code : '';
     console.log('[Voice] onKeyUp code:', code);
-    if (code === 'ArrowUp') {
+    if (code === 'ArrowUp' || code === 'ArrowDown') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
-      this.handlePrevPreset();
-      return;
-    }
-    if (code === 'ArrowDown') {
-      if (typeof event.preventDefault === 'function') event.preventDefault();
-      this.handleNextPreset();
+      this.handleDefaultPreset();
       return;
     }
     if (code === 'Enter' || code === 'GlobalHook') {
@@ -564,7 +554,7 @@ export default {
   <view class="hud">
     <view class="top-bar">
       <view class="route-ident">
-        <text class="preset-pill">{{ presetTag }} {{ presetIndex + 1 }}/{{ presetCount }}</text>
+        <text class="preset-pill">{{ presetTag }}</text>
         <text class="route-title">{{ routeTitle }}</text>
       </view>
       <view class="status-group">
@@ -651,11 +641,8 @@ export default {
 
     <view class="control-bar">
       <view class="button-row">
-        <view class="hud-pill {{ lastAction === 'prev' ? 'hud-pill-focus' : '' }}">
-          <text class="hud-pill-text">◀ 뒤로 스와이프</text>
-        </view>
-        <view class="hud-pill {{ lastAction === 'next' ? 'hud-pill-focus' : '' }}">
-          <text class="hud-pill-text">앞으로 스와이프 ▶</text>
+        <view class="hud-pill {{ lastAction === 'preset' ? 'hud-pill-focus' : '' }}">
+          <text class="hud-pill-text">◀▶ 스와이프: 원흥→구글 갱신</text>
         </view>
         <view class="hud-pill {{ listening || lastAction === 'voice' ? 'hud-pill-focus' : '' }}">
           <text class="hud-pill-text">{{ listening ? '● 듣는 중...' : '● 클릭: 음성 목적지' }}</text>

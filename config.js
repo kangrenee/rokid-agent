@@ -12,22 +12,4 @@ export const ROUTE_PRESETS = [
     tag: '출근',
     useGps: false,
   },
-  {
-    id: 'to-home',
-    shortLabel: '구글코리아 → 원흥역(3호선)',
-    tag: '퇴근',
-    useGps: false,
-  },
-  {
-    id: 'gps-to-work',
-    shortLabel: '현재위치 → 구글코리아',
-    tag: 'GPS',
-    useGps: true,
-  },
-  {
-    id: 'gps-to-home',
-    shortLabel: '현재위치 → 원흥역(3호선)',
-    tag: 'GPS',
-    useGps: true,
-  },
 ];

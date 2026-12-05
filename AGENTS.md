@@ -9,8 +9,6 @@
   - Queries Open-Meteo Forecast & Air Quality APIs
   - Returns a compact briefing payload tailored for 480x352 monochrome-green HUD rendering
 
-## Presets
-1. `to-work`: 3호선 원흥역 → 구글코리아
-2. `to-home`: 구글코리아 → 3호선 원흥역
-3. `gps-to-work`: 현재 위치(GPS) → 구글코리아
-4. `gps-to-home`: 현재 위치(GPS) → 3호선 원흥역
+## Default Preset & Voice Search
+- **Preset**: `to-work` — 3호선 원흥역 → 구글코리아
+- **Voice Search**: Temple Click / Voice Wakeup for any spoken Korean destination (e.g., `"판교역"`, `"강남역에서 성수역까지"`)
