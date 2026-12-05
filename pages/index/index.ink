@@ -8,8 +8,18 @@
 import { BRIEFING_API_BASE_URL, ROUTE_PRESETS } from '../../config.js';
 
 const GPS_TIMEOUT_MS = 4000;
-const REQUEST_TIMEOUT_MS = 10000;
+const REQUEST_TIMEOUT_MS = 15000;
 const VOICE_DEBOUNCE_MS = 600;
+const VOICE_WAKEUP_DELAY_MS = 250;
+const VOICE_BUSY_RETRY_DELAY_MS = 450;
+const FETCH_MAX_ATTEMPTS = 3;
+const FETCH_RETRY_DELAYS_MS = [900, 1800];
+
+function waitMs(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 function formatSlotWidth(rainProb) {
   const numeric = Number(rainProb || 0);
@@ -131,9 +141,12 @@ export default {
   onLoad() {
     this._abortController = null;
     this._recognition = null;
+    this._voiceRetryTimer = null;
     this._voiceStartedAt = 0;
     this._voiceReceivedResult = false;
     this._voiceHadError = false;
+    this._voiceBusyRetried = false;
+    this._hasLoadedOnce = false;
     this._lastInterimTranscript = '';
     this._requestSeq = 0;
     const app = typeof getApp === 'function' ? getApp() : null;
@@ -176,7 +189,24 @@ export default {
       this.applyVoiceDestination(directText);
       return;
     }
-    this.startVoiceDestination();
+    this.clearVoiceTimer();
+    this.setData({
+      listening: true,
+      statusBadge: 'MIC',
+      voiceBannerText: '[MIC] 음성 스트림 준비 중...',
+    });
+    // Wait briefly for the host wakeup ASR stream to release before opening a new stream.
+    this._voiceRetryTimer = setTimeout(() => {
+      this._voiceRetryTimer = null;
+      this.startVoiceDestination(false);
+    }, VOICE_WAKEUP_DELAY_MS);
+  },
+
+  clearVoiceTimer() {
+    if (this._voiceRetryTimer) {
+      clearTimeout(this._voiceRetryTimer);
+      this._voiceRetryTimer = null;
+    }
   },
 
   cancelPendingRequest() {
@@ -191,6 +221,7 @@ export default {
   },
 
   stopVoiceRecognition(abortNow) {
+    this.clearVoiceTimer();
     const recognition = this._recognition;
     if (!recognition) {
       if (this.data.listening) {
@@ -218,21 +249,26 @@ export default {
     this.setData({ listening: false });
   },
 
-  startVoiceDestination() {
+  startVoiceDestination(isRetry) {
     const now = Date.now();
+    this.clearVoiceTimer();
     // Prevent duplicate Temple tap / Enter+GlobalHook bursts from immediately cancelling recognition.
-    if (this._recognition) {
+    if (!isRetry && this._recognition) {
       if (now - this._voiceStartedAt < VOICE_DEBOUNCE_MS) {
         console.log('[Voice] ignored duplicate trigger within debounce window');
         return;
       }
       console.log('[Voice] manual stop requested');
-      this.stopVoiceRecognition(false);
+      this.stopVoiceRecognition(true);
       this.setData({
         statusBadge: this.data.status === 'ready' ? 'LIVE' : 'IDLE',
         voiceBannerText: '[MIC] 음성 입력 중지됨 · Click으로 다시 시작',
       });
       return;
+    }
+
+    if (this._recognition) {
+      this.stopVoiceRecognition(true);
     }
 
     if (typeof SpeechRecognition === 'undefined') {
@@ -265,6 +301,9 @@ export default {
     this._voiceStartedAt = now;
     this._voiceReceivedResult = false;
     this._voiceHadError = false;
+    if (!isRetry) {
+      this._voiceBusyRetried = false;
+    }
     this._lastInterimTranscript = '';
 
     recognition.onstart = () => {
@@ -299,7 +338,8 @@ export default {
 
       if (isFinal) {
         this._voiceReceivedResult = true;
-        this.stopVoiceRecognition(false);
+        // Abort immediately once final text is captured so the host releases its ASR stream right away.
+        this.stopVoiceRecognition(true);
         this.applyVoiceDestination(transcript);
       }
     };
@@ -317,10 +357,26 @@ export default {
       const errMsg = event && event.message ? String(event.message) : '';
       console.log('[Voice] onerror:', errCode, errMsg);
       this._voiceHadError = true;
-      this._recognition = null;
+
+      const isStreamAlreadyActive = /already active/i.test(errMsg);
+      if (isStreamAlreadyActive && !this._voiceBusyRetried) {
+        this._voiceBusyRetried = true;
+        this.stopVoiceRecognition(true);
+        this.setData({
+          listening: true,
+          statusBadge: 'MIC',
+          voiceBannerText: '[MIC] 기존 음성 스트림 정리 후 재시작 중...',
+        });
+        this._voiceRetryTimer = setTimeout(() => {
+          this._voiceRetryTimer = null;
+          this.startVoiceDestination(true);
+        }, VOICE_BUSY_RETRY_DELAY_MS);
+        return;
+      }
+
+      this.stopVoiceRecognition(true);
       const summary = errMsg ? `${errCode}: ${errMsg}` : errCode;
       this.setData({
-        listening: false,
         statusBadge: 'ERR',
         voiceBannerText: `[MIC 오류] ${summary}`,
       });
@@ -439,94 +495,127 @@ export default {
     }
 
     const voiceParam = isVoiceMode ? `&voice=${encodeURIComponent(voiceQuery)}` : '';
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    this._abortController = controller;
     const requestUrl = `${BRIEFING_API_BASE_URL}/api/briefing?preset=${encodeURIComponent(preset.id)}${gpsQuery}${voiceParam}`;
 
-    try {
-      const fetchOptions = {
-        method: 'GET',
-        timeout: REQUEST_TIMEOUT_MS,
-      };
-      if (controller) {
-        fetchOptions.signal = controller.signal;
-      }
-
-      const response = await fetch(requestUrl, fetchOptions);
+    let lastError = null;
+    for (let attempt = 1; attempt <= FETCH_MAX_ATTEMPTS; attempt += 1) {
       if (seq !== this._requestSeq) return;
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      this._abortController = controller;
 
-      const payload = await response.json();
-      if (seq !== this._requestSeq) return;
+      try {
+        if (attempt > 1) {
+          this.setData({
+            statusBadge: `RETRY ${attempt}`,
+            umbrellaBadge: `[...] 재연결 중 (${attempt}/${FETCH_MAX_ATTEMPTS})`,
+            umbrellaReason: '글래스 네트워크 프록시에 다시 연결하는 중입니다.',
+          });
+        }
 
-      const rawTimeline = payload.weather && Array.isArray(payload.weather.timeline)
-        ? payload.weather.timeline
-        : [];
-      const s0 = rawTimeline[0] || { label: '지금', rainProb: 0 };
-      const s1 = rawTimeline[1] || { label: '+1h', rainProb: 0 };
-      const s2 = rawTimeline[2] || { label: '+4h', rainProb: 0 };
-      const s3 = rawTimeline[3] || { label: '+8h', rainProb: 0 };
+        const fetchOptions = {
+          method: 'GET',
+          timeout: REQUEST_TIMEOUT_MS,
+        };
+        if (controller) {
+          fetchOptions.signal = controller.signal;
+        }
 
-      const umbrella = payload.umbrella || {};
-      const route = payload.route || {};
-      const weather = payload.weather || {};
-      const resolvedGpsNote = payload.gpsNotice
-        ? String(payload.gpsNotice)
-        : payload.usedGps
-          ? 'GPS 적용'
-          : (isVoiceMode ? '기본역 출발' : gpsNote);
+        console.log(`[Briefing] fetch attempt ${attempt}/${FETCH_MAX_ATTEMPTS}:`, requestUrl);
+        const response = await fetch(requestUrl, fetchOptions);
+        if (seq !== this._requestSeq) return;
 
-      this.setData({
-        status: 'ready',
-        statusBadge: route.source === 'google_routes_v2' ? 'LIVE' : 'WEATHER',
-        errorMessage: '',
-        routeTitle: String(payload.routeTitle || this.data.routeTitle),
-        gpsNote: resolvedGpsNote,
-        voiceBannerText: isVoiceMode ? `[VOICE] "${voiceQuery}"` : '',
-        updatedClock: formatObservedClock(payload.updatedAt),
-        umbrellaLevel: String(umbrella.level || 'NONE'),
-        umbrellaBadge: String(umbrella.badge || '[OK] 우산 불필요'),
-        umbrellaReason: String(umbrella.reason || ''),
-        routeHeadline: String(route.headline || '--분 · --km'),
-        routeDetail: String(route.detail || ''),
-        routeSourceTag: route.source === 'google_routes_v2' ? 'GOOGLE ROUTES' : 'ROUTE FALLBACK',
-        tempLine: buildCompactTempLine(weather, weather.tempLine),
-        clothingLine: String(weather.clothing || ''),
-        airLine: String(weather.airLine || ''),
-        slot0Label: String(s0.label || '지금'),
-        slot0Prob: Number(s0.rainProb || 0),
-        slot0Width: formatSlotWidth(s0.rainProb),
-        slot1Label: String(s1.label || '+1h'),
-        slot1Prob: Number(s1.rainProb || 0),
-        slot1Width: formatSlotWidth(s1.rainProb),
-        slot2Label: String(s2.label || '+4h'),
-        slot2Prob: Number(s2.rainProb || 0),
-        slot2Width: formatSlotWidth(s2.rainProb),
-        slot3Label: String(s3.label || '+8h'),
-        slot3Prob: Number(s3.rainProb || 0),
-        slot3Width: formatSlotWidth(s3.rainProb),
-      });
-    } catch (err) {
-      if (seq !== this._requestSeq) return;
-      if (err && err.name === 'AbortError') return;
+        if (!response.ok) {
+          const httpErr = new Error(`HTTP ${response.status}`);
+          httpErr.retryable = response.status >= 500 || response.status === 429;
+          throw httpErr;
+        }
 
-      const detail = err && err.message ? err.message : '네트워크 오류';
-      this.setData({
-        status: 'error',
-        statusBadge: 'ERR',
-        errorMessage: `브리핑 조회 실패 (${detail}) · Swipe로 전환 또는 Click`,
-        umbrellaLevel: 'FOLDABLE',
-        umbrellaBadge: '[!] 연결 오류',
-        umbrellaReason: `서버 응답을 받지 못했습니다 (${detail})`,
-      });
-    } finally {
-      if (this._abortController === controller) {
-        this._abortController = null;
+        const payload = await response.json();
+        if (seq !== this._requestSeq) return;
+
+        const rawTimeline = payload.weather && Array.isArray(payload.weather.timeline)
+          ? payload.weather.timeline
+          : [];
+        const s0 = rawTimeline[0] || { label: '지금', rainProb: 0 };
+        const s1 = rawTimeline[1] || { label: '+1h', rainProb: 0 };
+        const s2 = rawTimeline[2] || { label: '+4h', rainProb: 0 };
+        const s3 = rawTimeline[3] || { label: '+8h', rainProb: 0 };
+
+        const umbrella = payload.umbrella || {};
+        const route = payload.route || {};
+        const weather = payload.weather || {};
+        const resolvedGpsNote = payload.gpsNotice
+          ? String(payload.gpsNotice)
+          : payload.usedGps
+            ? 'GPS 적용'
+            : (isVoiceMode ? '기본역 출발' : gpsNote);
+
+        this._hasLoadedOnce = true;
+        this.setData({
+          status: 'ready',
+          statusBadge: route.source === 'google_routes_v2' ? 'LIVE' : 'WEATHER',
+          errorMessage: '',
+          routeTitle: String(payload.routeTitle || this.data.routeTitle),
+          gpsNote: resolvedGpsNote,
+          voiceBannerText: isVoiceMode ? `[VOICE] "${voiceQuery}"` : '',
+          updatedClock: formatObservedClock(payload.updatedAt),
+          umbrellaLevel: String(umbrella.level || 'NONE'),
+          umbrellaBadge: String(umbrella.badge || '[OK] 우산 불필요'),
+          umbrellaReason: String(umbrella.reason || ''),
+          routeHeadline: String(route.headline || '--분 · --km'),
+          routeDetail: String(route.detail || ''),
+          routeSourceTag: route.source === 'google_routes_v2' ? 'GOOGLE ROUTES' : 'ROUTE FALLBACK',
+          tempLine: buildCompactTempLine(weather, weather.tempLine),
+          clothingLine: String(weather.clothing || ''),
+          airLine: String(weather.airLine || ''),
+          slot0Label: String(s0.label || '지금'),
+          slot0Prob: Number(s0.rainProb || 0),
+          slot0Width: formatSlotWidth(s0.rainProb),
+          slot1Label: String(s1.label || '+1h'),
+          slot1Prob: Number(s1.rainProb || 0),
+          slot1Width: formatSlotWidth(s1.rainProb),
+          slot2Label: String(s2.label || '+4h'),
+          slot2Prob: Number(s2.rainProb || 0),
+          slot2Width: formatSlotWidth(s2.rainProb),
+          slot3Label: String(s3.label || '+8h'),
+          slot3Prob: Number(s3.rainProb || 0),
+          slot3Width: formatSlotWidth(s3.rainProb),
+        });
+        return;
+      } catch (err) {
+        if (seq !== this._requestSeq) return;
+        if (err && err.name === 'AbortError') return;
+
+        lastError = err;
+        const canRetry = err && err.retryable !== false && attempt < FETCH_MAX_ATTEMPTS;
+        console.log(`[Briefing] attempt ${attempt} failed:`, err && err.message ? err.message : err);
+        if (canRetry) {
+          const delayMs = FETCH_RETRY_DELAYS_MS[attempt - 1] || 1500;
+          await waitMs(delayMs);
+          continue;
+        }
+        break;
+      } finally {
+        if (this._abortController === controller) {
+          this._abortController = null;
+        }
       }
     }
+
+    if (seq !== this._requestSeq) return;
+    const detail = lastError && lastError.message ? lastError.message : '네트워크 오류';
+    const nextState = {
+      status: 'error',
+      statusBadge: 'ERR',
+      errorMessage: `연결 실패 (${detail}) · Swipe로 재시도`,
+    };
+    if (!this._hasLoadedOnce) {
+      nextState.umbrellaLevel = 'FOLDABLE';
+      nextState.umbrellaBadge = '[!] 네트워크 확인';
+      nextState.umbrellaReason = `폰 연결 후 Swipe로 다시 시도하세요 (${detail})`;
+    }
+    this.setData(nextState);
   },
 
   handleDefaultPreset() {
@@ -544,7 +633,7 @@ export default {
     }
     if (code === 'Enter' || code === 'GlobalHook') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
-      this.startVoiceDestination();
+      this.startVoiceDestination(false);
     }
   },
 };
