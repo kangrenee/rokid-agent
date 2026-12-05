@@ -1,1 +1,7 @@
 .agents/
+.aix/
+.git/
+.gitignore
+.DS_Store
+*.aix
+node_modules/

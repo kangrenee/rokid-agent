@@ -1,8 +1,17 @@
 {
+  "agentName": "Posture Guardian",
+  "agentDesc": "Real-time monochrome-green neck posture HUD for Rokid Glasses. Tracks forward head tilt via IMU orientation with one-tap upright calibration, slouch grace alerts, upright streak tracking, and built-in simulator controls.",
+  "agentPrompt": "Monitor my neck posture and gently alert me on my glasses HUD when my head stays tilted down for too long.",
+  "version": "0.1.0",
+  "nativeVersion": "0.1.0",
+  "engine": ">=0.18.0",
+  "inkVersion": ">=0.18.0",
+  "permissions": [],
   "pages": [
     "pages/index/index"
   ],
   "window": {
-    "navigationBarTitleText": "rokid-agent"
+    "navigationBarTitleText": "Posture Guardian",
+    "backgroundColor": "#000000"
   }
 }
