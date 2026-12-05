@@ -4,7 +4,8 @@
   ],
   "permissions": [
     "INTERNET",
-    "GEOLOCATION"
+    "GEOLOCATION",
+    "RECORD_AUDIO"
   ],
   "window": {
     "navigationBarTitleText": "3초 외출 브리핑"

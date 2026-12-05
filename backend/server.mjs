@@ -8,6 +8,11 @@ import { COMMUTE_PRESETS, findPreset } from './presets.mjs';
 import { computeCommuteRoute } from './routes.mjs';
 import { fetchRouteWeather } from './weather.mjs';
 import { buildBriefingPayload } from './briefing.mjs';
+import {
+  isInsideKorea,
+  parseVoiceUtterance,
+  qualifyAddressForKorea,
+} from './voice.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
 
@@ -53,6 +58,59 @@ function parseCoordinates(searchParams) {
 }
 
 /**
+ * Resolve effective route parameters from preset + optional voice query + GPS.
+ */
+function resolveBriefingRequest(searchParams) {
+  const basePreset = findPreset(searchParams.get('preset'));
+  const rawVoice = searchParams.get('voice') ?? searchParams.get('destination') ?? '';
+  const parsedVoice = parseVoiceUtterance(rawVoice);
+  const rawGps = parseCoordinates(searchParams);
+
+  const gpsUsableInKorea = isInsideKorea(rawGps);
+  const gpsIgnoredOverseas = Boolean(rawGps && !gpsUsableInKorea);
+
+  if (parsedVoice.destinationQuery) {
+    const useVoiceOrigin = Boolean(parsedVoice.originQuery);
+    const originCoords = !useVoiceOrigin && gpsUsableInKorea ? rawGps : null;
+    const originName = useVoiceOrigin
+      ? parsedVoice.originQuery
+      : originCoords
+        ? '현위치'
+        : basePreset.originName;
+    const originAddress = useVoiceOrigin
+      ? qualifyAddressForKorea(parsedVoice.originQuery)
+      : basePreset.originAddress;
+    const destinationName = parsedVoice.destinationQuery;
+    const destinationAddress = qualifyAddressForKorea(destinationName);
+
+    return {
+      preset: {
+        ...basePreset,
+        id: 'voice-custom',
+        shortLabel: `${originName} → ${destinationName}`,
+        originName,
+        destinationName,
+        originAddress,
+        destinationAddress,
+      },
+      originCoords,
+      usedGps: Boolean(originCoords),
+      gpsNotice: gpsIgnoredOverseas ? '가상 해외 GPS → 기본역 기준' : '',
+      voiceQuery: rawVoice.trim(),
+    };
+  }
+
+  const originCoords = basePreset.useGpsOrigin && gpsUsableInKorea ? rawGps : null;
+  return {
+    preset: basePreset,
+    originCoords,
+    usedGps: Boolean(originCoords),
+    gpsNotice: basePreset.useGpsOrigin && gpsIgnoredOverseas ? '해외 가상 GPS → 기본역 대체' : '',
+    voiceQuery: '',
+  };
+}
+
+/**
  * Core HTTP request handler exported for testing.
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
@@ -88,16 +146,15 @@ export async function handleRequest(req, res) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/briefing') {
-    const preset = findPreset(url.searchParams.get('preset'));
-    const gpsCoords = preset.useGpsOrigin ? parseCoordinates(url.searchParams) : null;
+    const resolved = resolveBriefingRequest(url.searchParams);
 
     try {
       const route = await computeCommuteRoute({
-        originAddress: preset.originAddress,
-        destinationAddress: preset.destinationAddress,
-        originCoords: gpsCoords,
-        fallbackOrigin: preset.fallbackOrigin,
-        fallbackDestination: preset.fallbackDestination,
+        originAddress: resolved.preset.originAddress,
+        destinationAddress: resolved.preset.destinationAddress,
+        originCoords: resolved.originCoords,
+        fallbackOrigin: resolved.preset.fallbackOrigin,
+        fallbackDestination: resolved.preset.fallbackDestination,
         apiKey: process.env.GOOGLE_MAPS_API_KEY,
       });
 
@@ -107,13 +164,17 @@ export async function handleRequest(req, res) {
       });
 
       const payload = buildBriefingPayload({
-        preset,
+        preset: resolved.preset,
         route,
         weather,
-        usedGps: Boolean(gpsCoords),
+        usedGps: resolved.usedGps,
       });
 
-      sendJson(res, 200, payload);
+      sendJson(res, 200, {
+        ...payload,
+        gpsNotice: resolved.gpsNotice,
+        voiceQuery: resolved.voiceQuery,
+      });
     } catch (err) {
       sendJson(res, 502, {
         error: 'briefing_unavailable',

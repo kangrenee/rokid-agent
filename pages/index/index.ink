@@ -23,12 +23,6 @@ function formatObservedClock(isoText) {
   return isoText.slice(11, 16);
 }
 
-function shortenPlaceName(name) {
-  return String(name || '')
-    .replace('원흥역(3호선)', '원흥')
-    .replace('구글코리아', '구글');
-}
-
 function buildCompactTempLine(weather, fallbackLine) {
   if (weather && weather.origin && weather.destination) {
     const oTemp = weather.origin.tempC;
@@ -36,7 +30,7 @@ function buildCompactTempLine(weather, fallbackLine) {
     const dTemp = weather.destination.tempC;
     return `출발 ${oTemp}°(체감 ${oFeels}°) → 도착 ${dTemp}°`;
   }
-  return shortenPlaceName(fallbackLine);
+  return String(fallbackLine || '');
 }
 
 function getCurrentCoordsOnce() {
@@ -93,7 +87,10 @@ export default {
     errorMessage: '',
     gpsNote: '',
     updatedClock: '--:--',
-    lastAction: 'refresh',
+    lastAction: 'voice',
+    listening: false,
+    voiceBannerText: '',
+    customVoiceQuery: '',
     umbrellaLevel: 'NONE',
     umbrellaBadge: '[...] 브리핑 조회 중',
     umbrellaReason: 'Google Maps 경로와 실시간 날씨를 불러오고 있습니다.',
@@ -119,6 +116,8 @@ export default {
 
   onLoad() {
     this._abortController = null;
+    this._recognition = null;
+    this._lastInterimTranscript = '';
     this._requestSeq = 0;
     const app = typeof getApp === 'function' ? getApp() : null;
     const savedIndex = app && app.globalData ? Number(app.globalData.lastPresetIndex || 0) : 0;
@@ -128,24 +127,33 @@ export default {
 
   onShow() {
     if (this.data.status === 'error') {
-      this.fetchBriefing();
+      this.fetchBriefing(this.data.customVoiceQuery);
     }
   },
 
   onHide() {
     this.cancelPendingRequest();
+    this.stopVoiceRecognition(true);
   },
 
   onUnload() {
     this.cancelPendingRequest();
+    this.stopVoiceRecognition(true);
   },
 
   onNetworkStatus(event) {
     if (event && event.online === false) {
       this.setData({ statusBadge: 'OFFLINE' });
     } else if (this.data.status === 'error') {
-      this.fetchBriefing();
+      this.fetchBriefing(this.data.customVoiceQuery);
     }
+  },
+
+  onVoiceWakeup(event) {
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+    this.startVoiceDestination();
   },
 
   cancelPendingRequest() {
@@ -159,7 +167,138 @@ export default {
     }
   },
 
+  stopVoiceRecognition(abortNow) {
+    const recognition = this._recognition;
+    if (!recognition) {
+      if (this.data.listening) {
+        this.setData({ listening: false });
+      }
+      return;
+    }
+    this._recognition = null;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    try {
+      if (abortNow) {
+        recognition.abort();
+      } else {
+        recognition.stop();
+      }
+    } catch (_err) {
+      // Ignore stop/abort errors on closed sessions.
+    }
+    this.setData({ listening: false });
+  },
+
+  startVoiceDestination() {
+    if (this._recognition) {
+      this.stopVoiceRecognition(false);
+      return;
+    }
+
+    if (typeof SpeechRecognition === 'undefined') {
+      this.setData({
+        status: 'error',
+        errorMessage: '이 환경에서 SpeechRecognition을 지원하지 않습니다',
+      });
+      return;
+    }
+
+    let recognition;
+    try {
+      recognition = new SpeechRecognition();
+    } catch (err) {
+      const detail = err && err.message ? err.message : '초기화 실패';
+      this.setData({
+        status: 'error',
+        errorMessage: `음성 인식 생성 실패 (${detail})`,
+      });
+      return;
+    }
+
+    recognition.lang = 'ko-KR';
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    this._recognition = recognition;
+    this._lastInterimTranscript = '';
+
+    recognition.onresult = (event) => {
+      const results = event && event.results ? event.results : null;
+      if (!results || results.length === 0) return;
+      const latest = results[results.length - 1];
+      const alt = latest && latest[0] ? latest[0] : null;
+      const transcript = alt && alt.transcript ? String(alt.transcript).trim() : '';
+      if (!transcript) return;
+
+      this._lastInterimTranscript = transcript;
+      this.setData({
+        voiceBannerText: `[MIC] "${transcript}"`,
+      });
+
+      if (latest.isFinal) {
+        this.stopVoiceRecognition(false);
+        this.applyVoiceDestination(transcript);
+      }
+    };
+
+    recognition.onerror = (event) => {
+      const errCode = event && event.error ? String(event.error) : 'unknown';
+      this._recognition = null;
+      this.setData({
+        listening: false,
+        voiceBannerText: '',
+        status: 'error',
+        errorMessage: `음성 인식 오류 (${errCode}) · Click으로 재시도`,
+      });
+    };
+
+    recognition.onend = () => {
+      const pending = this._lastInterimTranscript;
+      this._recognition = null;
+      this._lastInterimTranscript = '';
+      this.setData({ listening: false });
+      if (pending && pending !== this.data.customVoiceQuery) {
+        this.applyVoiceDestination(pending);
+      }
+    };
+
+    this.setData({
+      listening: true,
+      lastAction: 'voice',
+      statusBadge: 'MIC',
+      errorMessage: '',
+      voiceBannerText: '[MIC] 목적지를 말씀하세요 (예: 판교역, 강남역에서 성수역)',
+    });
+
+    try {
+      recognition.start();
+    } catch (err) {
+      this._recognition = null;
+      const detail = err && err.message ? err.message : 'start 실패';
+      this.setData({
+        listening: false,
+        voiceBannerText: '',
+        status: 'error',
+        errorMessage: `음성 시작 실패 (${detail})`,
+      });
+    }
+  },
+
+  applyVoiceDestination(utterance) {
+    const clean = String(utterance || '').trim();
+    if (!clean) return;
+    this.setData({
+      presetTag: 'VOICE',
+      routeTitle: `음성 · ${clean}`,
+      customVoiceQuery: clean,
+      voiceBannerText: `[VOICE] "${clean}" 경로 조회 중...`,
+    });
+    this.fetchBriefing(clean);
+  },
+
   selectPreset(nextIndex, shouldFetch) {
+    this.stopVoiceRecognition(true);
     const count = ROUTE_PRESETS.length;
     const normalized = ((nextIndex % count) + count) % count;
     const preset = ROUTE_PRESETS[normalized];
@@ -173,29 +312,37 @@ export default {
       presetTag: preset.tag,
       routeTitle: preset.shortLabel,
       gpsNote: '',
+      customVoiceQuery: '',
+      voiceBannerText: '',
     });
 
     if (shouldFetch) {
-      this.fetchBriefing();
+      this.fetchBriefing('');
     }
   },
 
-  async fetchBriefing() {
+  async fetchBriefing(voiceOverride) {
     this.cancelPendingRequest();
     const seq = ++this._requestSeq;
     const preset = ROUTE_PRESETS[this.data.presetIndex] || ROUTE_PRESETS[0];
+    const voiceQuery = typeof voiceOverride === 'string' ? voiceOverride.trim() : '';
+    const isVoiceMode = voiceQuery.length > 0;
 
     this.setData({
       status: 'loading',
       statusBadge: 'SYNC',
       errorMessage: '',
       umbrellaBadge: '[...] 확인 중',
-      umbrellaReason: preset.useGps ? 'GPS 및 경로·날씨 조회 중' : '경로·날씨 조회 중',
+      umbrellaReason: isVoiceMode
+        ? `"${voiceQuery}" 경로·날씨 조회 중`
+        : preset.useGps
+          ? 'GPS 및 경로·날씨 조회 중'
+          : '경로·날씨 조회 중',
     });
 
     let gpsQuery = '';
     let gpsNote = '';
-    if (preset.useGps) {
+    if (preset.useGps || isVoiceMode) {
       const gpsResult = await getCurrentCoordsOnce();
       if (seq !== this._requestSeq) return;
       gpsNote = gpsResult.note;
@@ -204,9 +351,10 @@ export default {
       }
     }
 
+    const voiceParam = isVoiceMode ? `&voice=${encodeURIComponent(voiceQuery)}` : '';
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     this._abortController = controller;
-    const requestUrl = `${BRIEFING_API_BASE_URL}/api/briefing?preset=${encodeURIComponent(preset.id)}${gpsQuery}`;
+    const requestUrl = `${BRIEFING_API_BASE_URL}/api/briefing?preset=${encodeURIComponent(preset.id)}${gpsQuery}${voiceParam}`;
 
     try {
       const fetchOptions = {
@@ -238,12 +386,19 @@ export default {
       const umbrella = payload.umbrella || {};
       const route = payload.route || {};
       const weather = payload.weather || {};
+      const resolvedGpsNote = payload.gpsNotice
+        ? String(payload.gpsNotice)
+        : payload.usedGps
+          ? 'GPS 적용'
+          : (isVoiceMode ? '기본역 출발' : gpsNote);
 
       this.setData({
         status: 'ready',
         statusBadge: route.source === 'google_routes_v2' ? 'LIVE' : 'WEATHER',
         errorMessage: '',
-        gpsNote: payload.usedGps ? 'GPS 적용' : gpsNote,
+        routeTitle: String(payload.routeTitle || this.data.routeTitle),
+        gpsNote: resolvedGpsNote,
+        voiceBannerText: isVoiceMode ? `[VOICE] "${voiceQuery}"` : '',
         updatedClock: formatObservedClock(payload.updatedAt),
         umbrellaLevel: String(umbrella.level || 'NONE'),
         umbrellaBadge: String(umbrella.badge || '[OK] 우산 불필요'),
@@ -275,7 +430,7 @@ export default {
       this.setData({
         status: 'error',
         statusBadge: 'ERR',
-        errorMessage: `브리핑 조회 실패 (${detail}) · Click으로 재시도`,
+        errorMessage: `브리핑 조회 실패 (${detail}) · Swipe로 전환 또는 Click`,
         umbrellaLevel: 'FOLDABLE',
         umbrellaBadge: '[!] 연결 오류',
         umbrellaReason: `서버 응답을 받지 못했습니다 (${detail})`,
@@ -297,9 +452,8 @@ export default {
     this.selectPreset(this.data.presetIndex + 1, true);
   },
 
-  handleRefresh() {
-    this.setData({ lastAction: 'refresh' });
-    this.fetchBriefing();
+  handleVoiceAction() {
+    this.startVoiceDestination();
   },
 
   onKeyUp(event) {
@@ -316,7 +470,7 @@ export default {
     }
     if (code === 'Enter' || code === 'GlobalHook') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
-      this.handleRefresh();
+      this.handleVoiceAction();
     }
   },
 };
@@ -333,6 +487,10 @@ export default {
         <text class="clock-text">{{ updatedClock }}</text>
         <text class="status-pill">{{ statusBadge }}</text>
       </view>
+    </view>
+
+    <view class="voice-banner {{ voiceBannerText ? '' : 'hidden' }} {{ listening ? 'voice-banner-active' : '' }}">
+      <text class="voice-text">{{ voiceBannerText }}</text>
     </view>
 
     <view class="verdict-panel {{ umbrellaLevel === 'REQUIRED' ? 'verdict-required' : (umbrellaLevel === 'FOLDABLE' ? 'verdict-foldable' : 'verdict-none') }}">
@@ -409,9 +567,9 @@ export default {
 
     <view class="control-bar">
       <view class="button-row">
-        <button class="hud-btn {{ lastAction === 'prev' ? 'hud-btn-focus' : '' }}" bindtap="handlePrevPreset">◀ 뒤로 스와이프: 이전</button>
-        <button class="hud-btn {{ lastAction === 'next' ? 'hud-btn-focus' : '' }}" bindtap="handleNextPreset">앞으로 스와이프: 다음 ▶</button>
-        <button class="hud-btn {{ lastAction === 'refresh' ? 'hud-btn-focus' : '' }}" bindtap="handleRefresh">● 클릭: 갱신</button>
+        <button class="hud-btn {{ lastAction === 'prev' ? 'hud-btn-focus' : '' }}" bindtap="handlePrevPreset">◀ 뒤로 스와이프</button>
+        <button class="hud-btn {{ lastAction === 'next' ? 'hud-btn-focus' : '' }}" bindtap="handleNextPreset">앞으로 스와이프 ▶</button>
+        <button class="hud-btn {{ listening || lastAction === 'voice' ? 'hud-btn-focus' : '' }}" bindtap="handleVoiceAction">{{ listening ? '● 듣는 중...' : '● 클릭: 음성 목적지' }}</button>
       </view>
     </view>
   </view>
@@ -438,7 +596,7 @@ export default {
   background-color: #000000;
   color: var(--hud-ink);
   font-family: sans-serif;
-  gap: 8px;
+  gap: 7px;
 }
 
 .hidden {
@@ -450,7 +608,7 @@ export default {
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 6px;
+  padding-bottom: 5px;
   border-bottom: 1px solid var(--hud-line-muted);
   gap: 8px;
 }
@@ -508,10 +666,31 @@ export default {
   padding: 2px 5px;
 }
 
+.voice-banner {
+  padding: 5px 10px;
+  border: 1px solid var(--hud-line-default);
+  border-radius: 5px;
+  background-color: var(--hud-tint-subtle);
+}
+
+.voice-banner-active {
+  border: 2px solid var(--hud-ink);
+  background-color: var(--hud-tint-active);
+}
+
+.voice-text {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--hud-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .verdict-panel {
   display: flex;
   flex-direction: column;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: 6px;
   gap: 4px;
 }
@@ -696,7 +875,7 @@ export default {
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
-  padding-top: 4px;
+  padding-top: 3px;
 }
 
 .button-row {

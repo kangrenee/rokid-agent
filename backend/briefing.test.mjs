@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { parseDurationMinutes, summarizeRouteSteps } from './routes.mjs';
 import { describeWmoCode, classifyPm25, buildRainTimeline } from './weather.mjs';
 import { decideUmbrella, recommendClothing } from './briefing.mjs';
+import {
+  isInsideKorea,
+  parseVoiceUtterance,
+  qualifyAddressForKorea,
+} from './voice.mjs';
 
 test('parseDurationMinutes converts Google Routes duration strings cleanly', () => {
   assert.equal(parseDurationMinutes('1994s'), 33);
@@ -79,6 +84,24 @@ test('decideUmbrella flags FOLDABLE for moderate rain probability with walking',
     },
   });
   assert.equal(foldable.level, 'FOLDABLE');
+});
+
+test('parseVoiceUtterance extracts destination and optional origin from Korean speech', () => {
+  assert.deepEqual(parseVoiceUtterance('판교역'), {
+    originQuery: null,
+    destinationQuery: '판교역',
+  });
+  assert.deepEqual(parseVoiceUtterance('여의도역까지 날씨 어때?'), {
+    originQuery: null,
+    destinationQuery: '여의도역',
+  });
+  assert.deepEqual(parseVoiceUtterance('강남역에서 성수역까지 우산 챙겨야 해?'), {
+    originQuery: '강남역',
+    destinationQuery: '성수역',
+  });
+  assert.equal(qualifyAddressForKorea('성수역'), '성수역, 대한민국');
+  assert.equal(isInsideKorea({ lat: 37.5, lng: 127.0 }), true);
+  assert.equal(isInsideKorea({ lat: 30.27, lng: 120.15 }), false);
 });
 
 test('recommendClothing, describeWmoCode, classifyPm25, and timeline work on boundaries', () => {
