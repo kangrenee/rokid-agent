@@ -367,7 +367,7 @@ export default {
       return;
     }
 
-    if (code === 'Enter' || code === 'GlobalHook' || code === 'Space') {
+    if (code === 'Enter' || code === 'Space') {
       if (event && typeof event.preventDefault === 'function') {
         event.preventDefault();
       }
