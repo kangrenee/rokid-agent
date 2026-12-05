@@ -314,37 +314,69 @@ export default {
     }
   },
 
+  onKeyDown(event) {
+    const code = (event && (event.code || event.key)) || '';
+    if (code === 'Backspace' || code === 'Escape' || code === 'GoBack') {
+      return;
+    }
+    if (
+      code === 'ArrowDown' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowLeft' ||
+      code === 'PageDown' ||
+      code === 'PageUp'
+    ) {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+    }
+  },
+
   onKeyUp(event) {
-    const code = event && event.code ? event.code : '';
-    if (code === 'ArrowDown' || code === 'ArrowRight') {
-      event.preventDefault();
+    const code = (event && (event.code || event.key)) || '';
+    if (code === 'Backspace' || code === 'Escape' || code === 'GoBack') {
+      return;
+    }
+
+    if (code === 'ArrowDown' || code === 'ArrowRight' || code === 'PageDown') {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
       if (this.data.mode === 'SIM') {
         this.handleTiltDown();
       } else {
         const nextIdx = (this.data.focusedIndex + 1) % ACTION_IDS.length;
         this.setData({ focusedIndex: nextIdx });
       }
+      console.log('[Posture] keyUp:', code, 'pitch:', this.simPitchDeg);
       return;
     }
 
-    if (code === 'ArrowUp' || code === 'ArrowLeft') {
-      event.preventDefault();
+    if (code === 'ArrowUp' || code === 'ArrowLeft' || code === 'PageUp') {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
       if (this.data.mode === 'SIM') {
         this.handleTiltUp();
       } else {
         const prevIdx = (this.data.focusedIndex + ACTION_IDS.length - 1) % ACTION_IDS.length;
         this.setData({ focusedIndex: prevIdx });
       }
+      console.log('[Posture] keyUp:', code, 'pitch:', this.simPitchDeg);
       return;
     }
 
-    if (code === 'Enter' || code === 'GlobalHook') {
-      event.preventDefault();
+    if (code === 'Enter' || code === 'GlobalHook' || code === 'Space') {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
       if (this.data.mode === 'SIM') {
         this.handleCalibrate();
       } else {
         this.triggerFocusedAction();
       }
+      console.log('[Posture] keyUp:', code, 'calibrated -> pitch:', this.simPitchDeg);
     }
   },
 };
@@ -399,10 +431,18 @@ export default {
     </view>
 
     <view class="controls-row">
-      <button class="hud-btn {{ focusedIndex === 0 ? 'hud-btn-focus' : '' }}" bindtap="handleCalibrate">ZERO 0d</button>
-      <button class="hud-btn {{ focusedIndex === 1 ? 'hud-btn-focus' : '' }}" bindtap="handleTiltDown">TILT -5</button>
-      <button class="hud-btn {{ focusedIndex === 2 ? 'hud-btn-focus' : '' }}" bindtap="handleTiltUp">TILT +5</button>
-      <button class="hud-btn {{ focusedIndex === 3 ? 'hud-btn-focus' : '' }}" bindtap="handleCycleThreshold">LIMIT</button>
+      <view class="hud-btn {{ focusedIndex === 0 ? 'hud-btn-focus' : '' }}" bindtap="handleCalibrate">
+        <text class="hud-btn-text">ZERO 0d</text>
+      </view>
+      <view class="hud-btn {{ focusedIndex === 1 ? 'hud-btn-focus' : '' }}" bindtap="handleTiltDown">
+        <text class="hud-btn-text">TILT -5</text>
+      </view>
+      <view class="hud-btn {{ focusedIndex === 2 ? 'hud-btn-focus' : '' }}" bindtap="handleTiltUp">
+        <text class="hud-btn-text">TILT +5</text>
+      </view>
+      <view class="hud-btn {{ focusedIndex === 3 ? 'hud-btn-focus' : '' }}" bindtap="handleCycleThreshold">
+        <text class="hud-btn-text">LIMIT</text>
+      </view>
     </view>
 
     <text class="footer-note">{{ sensorNote }}</text>
@@ -621,13 +661,11 @@ export default {
 }
 
 .hud-btn {
+  display: flex;
   flex: 1;
+  align-items: center;
+  justify-content: center;
   height: 32px;
-  line-height: 30px;
-  text-align: center;
-  font-size: 11px;
-  font-weight: 500;
-  color: rgba(64, 255, 94, 0.72);
   background-color: transparent;
   border: 1px solid rgba(64, 255, 94, 0.48);
   border-radius: 4px;
@@ -635,10 +673,21 @@ export default {
   padding: 0 4px;
 }
 
+.hud-btn-text {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+  color: rgba(64, 255, 94, 0.72);
+}
+
 .hud-btn-focus {
-  color: #40ff5e;
   background-color: rgba(64, 255, 94, 0.14);
   border: 2px solid #40ff5e;
+}
+
+.hud-btn-focus .hud-btn-text {
+  color: #40ff5e;
 }
 
 .footer-note {
