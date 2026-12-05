@@ -1,0 +1,5 @@
+.aix/
+*.aix
+node_modules/
+.agents/
+.DS_Store
