@@ -9,6 +9,7 @@ import { BRIEFING_API_BASE_URL, ROUTE_PRESETS } from '../../config.js';
 
 const GPS_TIMEOUT_MS = 4000;
 const REQUEST_TIMEOUT_MS = 10000;
+const VOICE_DEBOUNCE_MS = 600;
 
 function formatSlotWidth(rainProb) {
   const numeric = Number(rainProb || 0);
@@ -31,6 +32,19 @@ function buildCompactTempLine(weather, fallbackLine) {
     return `출발 ${oTemp}°(체감 ${oFeels}°) → 도착 ${dTemp}°`;
   }
   return String(fallbackLine || '');
+}
+
+function extractTranscript(event) {
+  const results = event && event.results ? event.results : null;
+  if (!results || results.length === 0) {
+    return { transcript: '', isFinal: false };
+  }
+  const latest = results[results.length - 1] || results[0];
+  const alt = latest && latest[0] ? latest[0] : null;
+  const transcript = alt && alt.transcript ? String(alt.transcript).trim() : '';
+  // Treat undefined isFinal as final for simulator/host bridges that only emit final results.
+  const isFinal = latest && typeof latest.isFinal === 'boolean' ? latest.isFinal : true;
+  return { transcript, isFinal };
 }
 
 function getCurrentCoordsOnce() {
@@ -117,6 +131,9 @@ export default {
   onLoad() {
     this._abortController = null;
     this._recognition = null;
+    this._voiceStartedAt = 0;
+    this._voiceReceivedResult = false;
+    this._voiceHadError = false;
     this._lastInterimTranscript = '';
     this._requestSeq = 0;
     const app = typeof getApp === 'function' ? getApp() : null;
@@ -150,8 +167,14 @@ export default {
   },
 
   onVoiceWakeup(event) {
+    console.log('[Voice] onVoiceWakeup', event ? JSON.stringify(event) : '');
     if (event && typeof event.preventDefault === 'function') {
       event.preventDefault();
+    }
+    const directText = event && (event.text || event.transcript) ? String(event.text || event.transcript).trim() : '';
+    if (directText) {
+      this.applyVoiceDestination(directText);
+      return;
     }
     this.startVoiceDestination();
   },
@@ -176,7 +199,11 @@ export default {
       return;
     }
     this._recognition = null;
+    recognition.onstart = null;
+    recognition.onaudiostart = null;
+    recognition.onspeechstart = null;
     recognition.onresult = null;
+    recognition.onnomatch = null;
     recognition.onerror = null;
     recognition.onend = null;
     try {
@@ -192,15 +219,26 @@ export default {
   },
 
   startVoiceDestination() {
+    const now = Date.now();
+    // Prevent duplicate Temple tap / Enter+GlobalHook bursts from immediately cancelling recognition.
     if (this._recognition) {
+      if (now - this._voiceStartedAt < VOICE_DEBOUNCE_MS) {
+        console.log('[Voice] ignored duplicate trigger within debounce window');
+        return;
+      }
+      console.log('[Voice] manual stop requested');
       this.stopVoiceRecognition(false);
+      this.setData({
+        statusBadge: this.data.status === 'ready' ? 'LIVE' : 'IDLE',
+        voiceBannerText: '[MIC] 음성 입력 중지됨 · Click으로 다시 시작',
+      });
       return;
     }
 
     if (typeof SpeechRecognition === 'undefined') {
+      console.log('[Voice] SpeechRecognition API unavailable');
       this.setData({
-        status: 'error',
-        errorMessage: '이 환경에서 SpeechRecognition을 지원하지 않습니다',
+        voiceBannerText: '[!] 이 환경에서 SpeechRecognition 미지원',
       });
       return;
     }
@@ -210,25 +248,48 @@ export default {
       recognition = new SpeechRecognition();
     } catch (err) {
       const detail = err && err.message ? err.message : '초기화 실패';
+      console.log('[Voice] constructor error:', detail);
       this.setData({
-        status: 'error',
-        errorMessage: `음성 인식 생성 실패 (${detail})`,
+        voiceBannerText: `[!] 음성 초기화 실패 (${detail})`,
       });
       return;
     }
 
-    recognition.lang = 'ko-KR';
+    // Leave lang empty so the runtime/host uses its configured recognition language without rejecting locale.
+    recognition.lang = '';
     recognition.continuous = false;
     recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
     this._recognition = recognition;
+    this._voiceStartedAt = now;
+    this._voiceReceivedResult = false;
+    this._voiceHadError = false;
     this._lastInterimTranscript = '';
 
+    recognition.onstart = () => {
+      console.log('[Voice] onstart');
+      this.setData({
+        listening: true,
+        statusBadge: 'MIC',
+        voiceBannerText: '[MIC] 듣는 중... 목적지를 말하세요 (예: 판교역)',
+      });
+    };
+
+    recognition.onaudiostart = () => {
+      console.log('[Voice] onaudiostart');
+    };
+
+    recognition.onspeechstart = () => {
+      console.log('[Voice] onspeechstart');
+      this.setData({
+        voiceBannerText: '[MIC] 음성 감지됨...',
+      });
+    };
+
     recognition.onresult = (event) => {
-      const results = event && event.results ? event.results : null;
-      if (!results || results.length === 0) return;
-      const latest = results[results.length - 1];
-      const alt = latest && latest[0] ? latest[0] : null;
-      const transcript = alt && alt.transcript ? String(alt.transcript).trim() : '';
+      const { transcript, isFinal } = extractTranscript(event);
+      console.log('[Voice] onresult:', transcript, 'isFinal:', isFinal);
       if (!transcript) return;
 
       this._lastInterimTranscript = transcript;
@@ -236,30 +297,54 @@ export default {
         voiceBannerText: `[MIC] "${transcript}"`,
       });
 
-      if (latest.isFinal) {
+      if (isFinal) {
+        this._voiceReceivedResult = true;
         this.stopVoiceRecognition(false);
         this.applyVoiceDestination(transcript);
       }
     };
 
+    recognition.onnomatch = () => {
+      console.log('[Voice] onnomatch');
+      this._voiceHadError = true;
+      this.setData({
+        voiceBannerText: '[MIC] 인식 결과 없음 · 다시 Click 후 말하세요',
+      });
+    };
+
     recognition.onerror = (event) => {
       const errCode = event && event.error ? String(event.error) : 'unknown';
+      const errMsg = event && event.message ? String(event.message) : '';
+      console.log('[Voice] onerror:', errCode, errMsg);
+      this._voiceHadError = true;
       this._recognition = null;
+      const summary = errMsg ? `${errCode}: ${errMsg}` : errCode;
       this.setData({
         listening: false,
-        voiceBannerText: '',
-        status: 'error',
-        errorMessage: `음성 인식 오류 (${errCode}) · Click으로 재시도`,
+        statusBadge: 'ERR',
+        voiceBannerText: `[MIC 오류] ${summary}`,
       });
     };
 
     recognition.onend = () => {
+      console.log('[Voice] onend, receivedResult:', this._voiceReceivedResult, 'hadError:', this._voiceHadError);
       const pending = this._lastInterimTranscript;
+      const gotResult = this._voiceReceivedResult;
+      const hadError = this._voiceHadError;
       this._recognition = null;
       this._lastInterimTranscript = '';
       this.setData({ listening: false });
-      if (pending && pending !== this.data.customVoiceQuery) {
+
+      if (!gotResult && pending) {
         this.applyVoiceDestination(pending);
+        return;
+      }
+
+      if (!gotResult && !hadError) {
+        this.setData({
+          statusBadge: this.data.status === 'ready' ? 'LIVE' : 'IDLE',
+          voiceBannerText: '[MIC] 음성 미감지 · Click 후 Voice Input 입력/발화',
+        });
       }
     };
 
@@ -268,19 +353,20 @@ export default {
       lastAction: 'voice',
       statusBadge: 'MIC',
       errorMessage: '',
-      voiceBannerText: '[MIC] 목적지를 말씀하세요 (예: 판교역, 강남역에서 성수역)',
+      voiceBannerText: '[MIC] 음성 인식 시작 중...',
     });
 
     try {
+      console.log('[Voice] calling recognition.start()');
       recognition.start();
     } catch (err) {
       this._recognition = null;
       const detail = err && err.message ? err.message : 'start 실패';
+      console.log('[Voice] start() threw:', detail);
       this.setData({
         listening: false,
-        voiceBannerText: '',
-        status: 'error',
-        errorMessage: `음성 시작 실패 (${detail})`,
+        statusBadge: 'ERR',
+        voiceBannerText: `[MIC 시작 실패] ${detail}`,
       });
     }
   },
@@ -288,6 +374,7 @@ export default {
   applyVoiceDestination(utterance) {
     const clean = String(utterance || '').trim();
     if (!clean) return;
+    console.log('[Voice] applyVoiceDestination:', clean);
     this.setData({
       presetTag: 'VOICE',
       routeTitle: `음성 · ${clean}`,
@@ -452,12 +539,9 @@ export default {
     this.selectPreset(this.data.presetIndex + 1, true);
   },
 
-  handleVoiceAction() {
-    this.startVoiceDestination();
-  },
-
   onKeyUp(event) {
     const code = event && event.code ? event.code : '';
+    console.log('[Voice] onKeyUp code:', code);
     if (code === 'ArrowUp') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
       this.handlePrevPreset();
@@ -470,7 +554,7 @@ export default {
     }
     if (code === 'Enter' || code === 'GlobalHook') {
       if (typeof event.preventDefault === 'function') event.preventDefault();
-      this.handleVoiceAction();
+      this.startVoiceDestination();
     }
   },
 };
@@ -567,9 +651,15 @@ export default {
 
     <view class="control-bar">
       <view class="button-row">
-        <button class="hud-btn {{ lastAction === 'prev' ? 'hud-btn-focus' : '' }}" bindtap="handlePrevPreset">◀ 뒤로 스와이프</button>
-        <button class="hud-btn {{ lastAction === 'next' ? 'hud-btn-focus' : '' }}" bindtap="handleNextPreset">앞으로 스와이프 ▶</button>
-        <button class="hud-btn {{ listening || lastAction === 'voice' ? 'hud-btn-focus' : '' }}" bindtap="handleVoiceAction">{{ listening ? '● 듣는 중...' : '● 클릭: 음성 목적지' }}</button>
+        <view class="hud-pill {{ lastAction === 'prev' ? 'hud-pill-focus' : '' }}">
+          <text class="hud-pill-text">◀ 뒤로 스와이프</text>
+        </view>
+        <view class="hud-pill {{ lastAction === 'next' ? 'hud-pill-focus' : '' }}">
+          <text class="hud-pill-text">앞으로 스와이프 ▶</text>
+        </view>
+        <view class="hud-pill {{ listening || lastAction === 'voice' ? 'hud-pill-focus' : '' }}">
+          <text class="hud-pill-text">{{ listening ? '● 듣는 중...' : '● 클릭: 음성 목적지' }}</text>
+        </view>
       </view>
     </view>
   </view>
@@ -885,22 +975,28 @@ export default {
   gap: 6px;
 }
 
-.hud-btn {
+.hud-pill {
   flex: 1;
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
   padding: 4px 6px;
   border: 1px solid var(--hud-line-default);
   border-radius: 4px;
   background-color: #000000;
-  color: var(--hud-ink-primary);
+}
+
+.hud-pill-focus {
+  border: 2px solid var(--hud-ink);
+  background-color: var(--hud-tint-active);
+}
+
+.hud-pill-text {
+  color: var(--hud-ink);
   font-size: 10px;
   line-height: 15px;
   text-align: center;
   white-space: nowrap;
-}
-
-.hud-btn-focus {
-  border: 2px solid var(--hud-ink);
-  background-color: var(--hud-tint-active);
-  color: var(--hud-ink);
 }
 </style>
